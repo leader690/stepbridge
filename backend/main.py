@@ -12,6 +12,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import BaseModel, Field
 
 DB_PATH = os.getenv("STEPBRIDGE_DB", "stepbridge.sqlite3")
+DATABASE_URL = os.getenv("DATABASE_URL")
 TOKEN = os.getenv("STEPBRIDGE_API_TOKEN")
 MIN_TOKEN_LEN = 32
 if TOKEN is not None and len(TOKEN) < MIN_TOKEN_LEN:
@@ -19,12 +20,25 @@ if TOKEN is not None and len(TOKEN) < MIN_TOKEN_LEN:
 
 
 def db():
+    # Vercel uses Neon Postgres; SQLite remains available for local development and tests.
+    if DATABASE_URL:
+        import psycopg
+        conn = psycopg.connect(DATABASE_URL, connect_timeout=5)
+        conn.execute("""CREATE TABLE IF NOT EXISTS public.daily_activity (
+            activity_date DATE PRIMARY KEY,
+            steps INTEGER NOT NULL CHECK (steps >= 0),
+            walking_distance_m NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK (walking_distance_m >= 0),
+            source TEXT NOT NULL DEFAULT 'Health Connect',
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )""")
+        return conn
     conn = sqlite3.connect(DB_PATH)
     conn.execute("""CREATE TABLE IF NOT EXISTS daily_activity (
-        day TEXT PRIMARY KEY,
-        steps INTEGER NOT NULL,
-        walking_distance_m REAL NOT NULL,
-        source TEXT NOT NULL
+        activity_date TEXT PRIMARY KEY,
+        steps INTEGER NOT NULL CHECK (steps >= 0),
+        walking_distance_m REAL NOT NULL DEFAULT 0 CHECK (walking_distance_m >= 0),
+        source TEXT NOT NULL DEFAULT 'Health Connect',
+        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     )""")
     return conn
 
@@ -68,10 +82,11 @@ def auth(request: Request, authorization: Optional[str]):
 
 
 def _upsert(conn, a: DailyActivity):
+    placeholders = "%s,%s,%s,%s" if DATABASE_URL else "?,?,?,?"
     conn.execute(
-        "INSERT INTO daily_activity(day,steps,walking_distance_m,source) VALUES(?,?,?,?) "
-        "ON CONFLICT(day) DO UPDATE SET steps=excluded.steps, "
-        "walking_distance_m=excluded.walking_distance_m, source=excluded.source",
+        f"INSERT INTO daily_activity(activity_date,steps,walking_distance_m,source) VALUES({placeholders}) "
+        "ON CONFLICT(activity_date) DO UPDATE SET steps=excluded.steps, "
+        "walking_distance_m=excluded.walking_distance_m, source=excluded.source, updated_at=CURRENT_TIMESTAMP",
         (a.date.isoformat(), a.steps, a.walking_distance_m, a.source),
     )
 
@@ -80,13 +95,15 @@ def _query(from_date: date, to_date: date):
     if to_date < from_date or (to_date - from_date).days > 366:
         raise ValueError("Choose a valid range of up to 367 calendar days")
     with db() as conn:
+        placeholders = "%s AND %s" if DATABASE_URL else "? AND ?"
         rows = conn.execute(
-            "SELECT day,steps,walking_distance_m,source FROM daily_activity "
-            "WHERE day BETWEEN ? AND ? ORDER BY day",
+            "SELECT activity_date,steps,walking_distance_m,source FROM daily_activity "
+            f"WHERE activity_date BETWEEN {placeholders} ORDER BY activity_date",
             (from_date.isoformat(), to_date.isoformat()),
         ).fetchall()
     return [
-        {"date": r[0], "steps": r[1], "walking_distance_m": r[2], "source": r[3]}
+        {"date": r[0].isoformat() if hasattr(r[0], "isoformat") else r[0],
+         "steps": r[1], "walking_distance_m": float(r[2]), "source": r[3]}
         for r in rows
     ]
 
@@ -114,14 +131,16 @@ def get_latest_activity(days: int = 7) -> dict:
     """Most recent N days (1-90) of steps and walking distance that have been synced from the phone."""
     days = max(1, min(days, 90))
     with db() as conn:
+        limit_placeholder = "%s" if DATABASE_URL else "?"
         rows = conn.execute(
-            "SELECT day,steps,walking_distance_m,source FROM daily_activity "
-            "ORDER BY day DESC LIMIT ?",
+            "SELECT activity_date,steps,walking_distance_m,source FROM daily_activity "
+            f"ORDER BY activity_date DESC LIMIT {limit_placeholder}",
             (days,),
         ).fetchall()
     return {
         "activities": [
-            {"date": r[0], "steps": r[1], "walking_distance_m": r[2], "source": r[3]}
+            {"date": r[0].isoformat() if hasattr(r[0], "isoformat") else r[0],
+             "steps": r[1], "walking_distance_m": float(r[2]), "source": r[3]}
             for r in reversed(rows)
         ]
     }
