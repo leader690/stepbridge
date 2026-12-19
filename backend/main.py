@@ -23,15 +23,8 @@ def db():
     # Vercel uses Neon Postgres; SQLite remains available for local development and tests.
     if DATABASE_URL:
         import psycopg
-        conn = psycopg.connect(DATABASE_URL, connect_timeout=5)
-        conn.execute("""CREATE TABLE IF NOT EXISTS public.daily_activity (
-            activity_date DATE PRIMARY KEY,
-            steps INTEGER NOT NULL CHECK (steps >= 0),
-            walking_distance_m NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK (walking_distance_m >= 0),
-            source TEXT NOT NULL DEFAULT 'Health Connect',
-            updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-        )""")
-        return conn
+        # Schema is provisioned separately; the restricted app role only needs DML grants.
+        return psycopg.connect(DATABASE_URL, connect_timeout=5)
     conn = sqlite3.connect(DB_PATH)
     conn.execute("""CREATE TABLE IF NOT EXISTS daily_activity (
         activity_date TEXT PRIMARY KEY,
