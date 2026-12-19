@@ -1,0 +1,78 @@
+openapi: 3.1.0
+info:
+  title: StepBridge Activity API
+  version: 0.2.0
+servers:
+  - url: https://REPLACE-WITH-YOUR-HTTPS-HOST
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+security:
+  - BearerAuth: []
+paths:
+  /health:
+    get:
+      operationId: healthCheck
+      summary: Check StepBridge API status
+      security: []
+      responses:
+        "200":
+          description: API is healthy
+  /v1/activity/daily:
+    get:
+      operationId: getDailyActivity
+      summary: Get daily steps and walking distance for a date range
+      parameters:
+        - in: query
+          name: from
+          required: true
+          schema: { type: string, format: date }
+        - in: query
+          name: to
+          required: true
+          schema: { type: string, format: date }
+      responses:
+        "200":
+          description: Daily activity summaries
+    post:
+      operationId: saveDailyActivity
+      summary: Save one daily activity summary from the companion app
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [date, steps, walking_distance_m]
+              properties:
+                date: { type: string, format: date }
+                steps: { type: integer, minimum: 0 }
+                walking_distance_m: { type: number, minimum: 0 }
+                source: { type: string }
+      responses:
+        "200":
+          description: Summary saved
+  /v1/activity/daily/batch:
+    post:
+      operationId: saveDailyActivityBatch
+      summary: Save many daily summaries at once (used by the Android app)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              maxItems: 400
+              items:
+                type: object
+                required: [date, steps, walking_distance_m]
+                properties:
+                  date: { type: string, format: date }
+                  steps: { type: integer, minimum: 0 }
+                  walking_distance_m: { type: number, minimum: 0 }
+                  source: { type: string }
+      responses:
+        "200":
+          description: Summaries saved

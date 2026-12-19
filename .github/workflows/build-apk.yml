@@ -1,0 +1,88 @@
+name: Build StepBridge APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  backend-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r backend/requirements-dev.txt
+      - run: python -m pytest -q backend/tests
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+      - name: Unit tests
+        run: gradle :app:testDebugUnitTest --stacktrace
+      - name: Build debug APK
+        run: gradle :app:assembleDebug --stacktrace
+      - name: Verify the shipped APK requests ONLY steps+distance READ health permissions
+        run: |
+          AAPT2=$(ls $ANDROID_HOME/build-tools/*/aapt2 | sort -V | tail -1)
+          $AAPT2 dump permissions app/build/outputs/apk/debug/app-debug.apk | tee perms.txt
+          grep -o "uses-permission: name='[^']*'" perms.txt | sort > actual.txt
+          echo "uses-permission: name='android.permission.INTERNET'" > expected.txt
+          echo "uses-permission: name='android.permission.health.READ_DISTANCE'" >> expected.txt
+          echo "uses-permission: name='android.permission.health.READ_STEPS'" >> expected.txt
+          sort -o expected.txt expected.txt
+          diff expected.txt actual.txt && echo "PERMISSIONS OK"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stepbridge-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+      - name: Publish release (APK + checksum)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk stepbridge-debug.apk
+          sha256sum stepbridge-debug.apk > stepbridge-debug.apk.sha256
+          gh release create "build-${{ github.run_number }}" stepbridge-debug.apk stepbridge-debug.apk.sha256 --title "StepBridge debug build ${{ github.run_number }}" --notes "Debug-signed APK. Reads steps and distance (read-only) from Health Connect." --target "${{ github.sha }}"
+
+  emulator-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Health Connect instrumented tests (Android 14 emulator)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: gradle :app:connectedHcTestAndroidTest --stacktrace
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: emulator-test-reports
+          path: app/build/reports/androidTests
