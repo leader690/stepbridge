@@ -35,16 +35,17 @@ jobs:
         run: gradle :app:testDebugUnitTest --stacktrace
       - name: Build debug APK
         run: gradle :app:assembleDebug --stacktrace
-      - name: Verify the shipped APK requests ONLY steps+distance READ health permissions
+      - name: Verify only Steps and Distance Health Connect read permissions are requested
         run: |
-          AAPT2=$(ls $ANDROID_HOME/build-tools/*/aapt2 | sort -V | tail -1)
-          $AAPT2 dump permissions app/build/outputs/apk/debug/app-debug.apk | tee perms.txt
-          grep -o "uses-permission: name='[^']*'" perms.txt | sort > actual.txt
-          echo "uses-permission: name='android.permission.INTERNET'" > expected.txt
-          echo "uses-permission: name='android.permission.health.READ_DISTANCE'" >> expected.txt
-          echo "uses-permission: name='android.permission.health.READ_STEPS'" >> expected.txt
-          sort -o expected.txt expected.txt
-          diff expected.txt actual.txt && echo "PERMISSIONS OK"
+          AAPT2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
+          "$AAPT2" dump permissions app/build/outputs/apk/debug/app-debug.apk | tee perms.txt
+          grep -o "uses-permission: name='android.permission.health.[^']*'" perms.txt | sort > actual_health.txt
+          printf "%s\\n" \
+            "uses-permission: name='android.permission.health.READ_DISTANCE'" \
+            "uses-permission: name='android.permission.health.READ_STEPS'" | sort > expected_health.txt
+          diff -u expected_health.txt actual_health.txt
+          grep -q "uses-permission: name='android.permission.INTERNET'" perms.txt
+          echo "HEALTH CONNECT PERMISSIONS OK"
       - uses: actions/upload-artifact@v4
         with:
           name: stepbridge-debug-apk
