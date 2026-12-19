@@ -1,12 +1,16 @@
 package com.stepbridge.companion
 
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -15,9 +19,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.PermissionController
 import androidx.lifecycle.lifecycleScope
+import java.time.LocalDate
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -25,16 +31,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ReminderScheduler.scheduleAll(this)
         setContent { StepBridgeScreen() }
     }
 
     private fun openHealthConnectInstall() {
         try {
-            startActivity(
-                Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=com.google.android.apps.healthdata"))
-            )
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=com.google.android.apps.healthdata")))
         } catch (e: ActivityNotFoundException) {
-            // No Play Store: nothing more we can do; the status text already explains the problem.
+            // The status text already explains the problem.
         }
     }
 
@@ -46,6 +51,31 @@ class MainActivity : ComponentActivity() {
         var busy by remember { mutableStateOf(false) }
         var serverUrl by remember { mutableStateOf(prefs.getString("server_url", "") ?: "") }
         var token by remember { mutableStateOf(prefs.getString("token", "") ?: "") }
+        var walkingReminder by remember { mutableStateOf(prefs.getBoolean(ReminderScheduler.WALKING, true)) }
+        var syncReminder by remember { mutableStateOf(prefs.getBoolean(ReminderScheduler.SYNC, true)) }
+
+        val notificationPermissionLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) { granted ->
+            status = if (granted) "Notifications enabled." else "Notifications are off. You can enable them in Android Settings."
+        }
+
+        fun updateReminders(walking: Boolean, sync: Boolean) {
+            walkingReminder = walking
+            syncReminder = sync
+            prefs.edit()
+                .putBoolean(ReminderScheduler.WALKING, walking)
+                .putBoolean(ReminderScheduler.SYNC, sync)
+                .apply()
+            ReminderScheduler.scheduleAll(this@MainActivity)
+            if ((walking || sync) && Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                status = "Reminder settings saved."
+            }
+        }
 
         val permissionLauncher = rememberLauncherForActivityResult(
             PermissionController.createRequestPermissionResultContract()
@@ -72,11 +102,8 @@ class MainActivity : ComponentActivity() {
             lifecycleScope.launch {
                 try {
                     val granted = client.permissionController.getGrantedPermissions()
-                    if (granted.containsAll(permissions)) {
-                        status = "Connected. Tap Refresh to read your activity."
-                    } else {
-                        permissionLauncher.launch(permissions)
-                    }
+                    if (granted.containsAll(permissions)) status = "Connected. Tap Refresh to read your activity."
+                    else permissionLauncher.launch(permissions)
                 } catch (e: Exception) {
                     status = "Could not check permissions: ${e.message ?: "unknown error"}"
                 }
@@ -98,8 +125,7 @@ class MainActivity : ComponentActivity() {
                         status = "Please connect and grant Steps + Distance read permissions first."
                         return@launch
                     }
-                    val result = ActivityReader.readLastDays(client, 30)
-                    rows = result
+                    rows = ActivityReader.readLastDays(client, 30)
                     status = "Updated ${rows.size} days from Health Connect."
                 } catch (e: Exception) {
                     status = "Could not read Health Connect: ${e.message ?: "unknown error"}"
@@ -138,6 +164,8 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        val insights = remember(rows) { ActivityInsightsCalculator.calculate(rows) }
+
         MaterialTheme {
             Scaffold { padding ->
                 LazyColumn(
@@ -160,6 +188,60 @@ class MainActivity : ComponentActivity() {
                     }
                     item { Text(status, style = MaterialTheme.typography.bodySmall) }
                     item {
+                        Card {
+                            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Your activity streaks", style = MaterialTheme.typography.titleLarge)
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Column {
+                                        Text("${insights.currentStreak}", style = MaterialTheme.typography.headlineMedium)
+                                        Text("Current streak")
+                                    }
+                                    Column {
+                                        Text("${insights.longestStreak}", style = MaterialTheme.typography.headlineMedium)
+                                        Text("Longest streak")
+                                    }
+                                    Column {
+                                        Text("${insights.activeDaysThisWeek}/7", style = MaterialTheme.typography.headlineMedium)
+                                        Text("Active days")
+                                    }
+                                }
+                                Text("Last 7 days", style = MaterialTheme.typography.titleMedium)
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    insights.week.forEach { day ->
+                                        val active = day.steps > 0L || day.distanceMeters > 0.0
+                                        Column(horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
+                                            Text(if (active) "●" else "○", color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text(runCatching { LocalDate.parse(day.date).dayOfWeek.name.take(2) }.getOrDefault("--"), style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                }
+                                Text("A day counts when Health Connect records activity. Rest days are fine; this is a progress view, not a daily target.", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                    item {
+                        Card {
+                            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Reminders", style = MaterialTheme.typography.titleLarge)
+                                Text("Thursday–Sunday · local time · no reminders after 11 PM")
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("Walking reminder")
+                                        Text("5:25 PM", style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    Switch(checked = walkingReminder, onCheckedChange = { updateReminders(it, syncReminder) })
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("Sync activity reminder")
+                                        Text("6:05 PM", style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    Switch(checked = syncReminder, onCheckedChange = { updateReminders(walkingReminder, it) })
+                                }
+                            }
+                        }
+                    }
+                    item {
                         val today = rows.lastOrNull()
                         if (today != null) {
                             Card {
@@ -174,29 +256,11 @@ class MainActivity : ComponentActivity() {
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Server (for Claude / ChatGPT access)", style = MaterialTheme.typography.titleMedium)
-                            OutlinedTextField(
-                                value = serverUrl,
-                                onValueChange = { serverUrl = it },
-                                label = { Text("https://your-server.example.com") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            OutlinedTextField(
-                                value = token,
-                                onValueChange = { token = it },
-                                label = { Text("API token") },
-                                singleLine = true,
-                                visualTransformation = PasswordVisualTransformation(),
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                            OutlinedTextField(value = serverUrl, onValueChange = { serverUrl = it }, label = { Text("https://your-server.example.com") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(value = token, onValueChange = { token = it }, label = { Text("API token") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = { sync() }, enabled = !busy && rows.isNotEmpty()) {
-                                    Text("Sync to server")
-                                }
-                                OutlinedButton(
-                                    onClick = { shareActivity(rows) },
-                                    enabled = rows.isNotEmpty()
-                                ) { Text("Export JSON") }
+                                Button(onClick = { sync() }, enabled = !busy && rows.isNotEmpty()) { Text("Sync to server") }
+                                OutlinedButton(onClick = { shareActivity(rows) }, enabled = rows.isNotEmpty()) { Text("Export JSON") }
                             }
                         }
                     }
@@ -204,9 +268,7 @@ class MainActivity : ComponentActivity() {
                     items(rows.reversed()) { item ->
                         ListItem(
                             headlineContent = { Text(item.date) },
-                            supportingContent = {
-                                Text("${item.steps} steps · %.2f km".format(item.distanceMeters / 1000.0))
-                            }
+                            supportingContent = { Text("${item.steps} steps · %.2f km".format(item.distanceMeters / 1000.0)) }
                         )
                         HorizontalDivider()
                     }

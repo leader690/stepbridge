@@ -108,7 +108,7 @@ mcp = FastMCP(
     json_response=True,
     transport_security=TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
-        allowed_hosts=["*.vercel.app", "localhost:*", "127.0.0.1:*"],
+        allowed_hosts=["*.vercel.app", "localhost:*", "127.0.0.1:*", "testserver:*"],
         allowed_origins=["https://*.vercel.app", "http://localhost:*"],
     ),
 )

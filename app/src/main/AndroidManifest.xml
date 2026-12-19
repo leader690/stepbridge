@@ -1,7 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.health.READ_STEPS" />
     <uses-permission android:name="android.permission.health.READ_DISTANCE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <queries>
         <package android:name="com.google.android.apps.healthdata" />
@@ -22,7 +25,13 @@
             </intent-filter>
         </activity>
 
-        <!-- Health Connect REQUIRES a privacy/rationale screen, or the permission dialog never appears. -->
+        <receiver android:name=".ReminderReceiver" android:enabled="true" android:exported="false" />
+        <receiver android:name=".ReminderBootReceiver" android:enabled="true" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
         <activity
             android:name=".PrivacyActivity"
             android:exported="true">
@@ -31,7 +40,6 @@
             </intent-filter>
         </activity>
 
-        <!-- Android 14+ entry point to the same screen. -->
         <activity-alias
             android:name="ViewPermissionUsageActivity"
             android:exported="true"
